@@ -19,6 +19,24 @@ function getPayload(response) {
   return response?.data?.data ?? response?.data ?? response;
 }
 
+function getList(payload, key) {
+  if (Array.isArray(payload)) return payload;
+
+  if (Array.isArray(payload?.[key])) {
+    return payload[key];
+  }
+
+  if (Array.isArray(payload?.data)) {
+    return payload.data;
+  }
+
+  if (Array.isArray(payload?.data?.[key])) {
+    return payload.data[key];
+  }
+
+  return [];
+}
+
 function getSkillName(skill) {
   if (typeof skill === "string") return skill;
 
@@ -33,11 +51,12 @@ function getSkillName(skill) {
 
 function getResumeName(resume) {
   return (
+    resume?.original_name ||
     resume?.file_name ||
     resume?.filename ||
     resume?.name ||
     resume?.title ||
-    `Resume ${resume.id}`
+    `Resume ${resume?.version || ""}`
   );
 }
 
@@ -157,13 +176,11 @@ function ResumeMatch() {
         const resumePayload = getPayload(resumeResponse);
         const jobPayload = getPayload(jobResponse);
 
-        const resumeList = Array.isArray(resumePayload?.resumes)
-          ? resumePayload.resumes
-          : [];
+        // Backend may return resumes directly as an array
+        // or inside a resumes property.
+        const resumeList = getList(resumePayload, "resumes");
 
-        const jobList = Array.isArray(jobPayload?.jobs)
-          ? jobPayload.jobs
-          : [];
+        const jobList = getList(jobPayload, "jobs");
 
         if (cancelled) return;
 
@@ -172,10 +189,14 @@ function ResumeMatch() {
 
         if (resumeList.length > 0) {
           setSelectedResume(String(resumeList[0].id));
+        } else {
+          setSelectedResume("");
         }
 
         if (jobList.length > 0) {
           setSelectedJob(String(jobList[0].id));
+        } else {
+          setSelectedJob("");
         }
       } catch (err) {
         if (!cancelled) {
@@ -197,6 +218,7 @@ function ResumeMatch() {
   useEffect(() => {
     if (!selectedResume || !selectedJob) {
       setMatchData(null);
+      setMatchError("");
       return;
     }
 
