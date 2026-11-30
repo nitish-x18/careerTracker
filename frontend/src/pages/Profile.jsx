@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   UserRound,
@@ -23,6 +24,8 @@ import {
   LockKeyhole,
   Bell,
   Target,
+  Upload,
+  Download,
 } from "lucide-react";
 
 import Card from "../components/ui/Card";
@@ -54,14 +57,9 @@ function Section({ title, subtitle, icon: Icon, children }) {
         </div>
 
         <div>
-          <h2 className="text-sm font-bold text-gray-900">
-            {title}
-          </h2>
-
+          <h2 className="text-sm font-bold text-gray-900">{title}</h2>
           {subtitle && (
-            <p className="mt-1 text-xs text-gray-500">
-              {subtitle}
-            </p>
+            <p className="mt-1 text-xs text-gray-500">{subtitle}</p>
           )}
         </div>
       </div>
@@ -112,10 +110,7 @@ function StatCard({ title, value, subtitle, icon: Icon, color, bg }) {
   return (
     <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-gray-500">
-          {title}
-        </p>
-
+        <p className="text-xs font-medium text-gray-500">{title}</p>
         <div className={`rounded-lg p-2 ${bg}`}>
           <Icon size={18} className={color} />
         </div>
@@ -125,9 +120,7 @@ function StatCard({ title, value, subtitle, icon: Icon, color, bg }) {
         {value}
       </h3>
 
-      <p className="mt-1 text-xs text-gray-400">
-        {subtitle}
-      </p>
+      <p className="mt-1 text-xs text-gray-400">{subtitle}</p>
     </div>
   );
 }
@@ -152,6 +145,41 @@ function getResponseData(result, key) {
   return result?.data?.[key] ?? result?.[key] ?? null;
 }
 
+// Backend GET response: { success: true, data: [...] }
+function getResumeList(result) {
+  if (Array.isArray(result?.data)) {
+    return result.data;
+  }
+
+  if (Array.isArray(result?.data?.resumes)) {
+    return result.data.resumes;
+  }
+
+  if (Array.isArray(result?.resumes)) {
+    return result.resumes;
+  }
+
+  return [];
+}
+
+// Normalize the single resume returned by POST upload
+function normalizeUploadedResume(result) {
+  const data = result?.data;
+
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return null;
+  }
+
+  return {
+    id: data.id || data.resume_id,
+    original_name: data.original_name,
+    file_url: data.file_url,
+    version: data.version,
+    created_at: data.created_at,
+    ats_score: data.ats_score,
+  };
+}
+
 function Profile() {
   const [account, setAccount] = useState(emptyAccount);
   const [academic, setAcademic] = useState(emptyAcademic);
@@ -173,6 +201,15 @@ function Profile() {
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [success, setSuccess] = useState("");
+
+  // RESUME STATES
+  const [resumes, setResumes] = useState([]);
+  const [resumeLoading, setResumeLoading] = useState(true);
+  const [resumeUploading, setResumeUploading] = useState(false);
+  const [resumeError, setResumeError] = useState("");
+  const [resumeSuccess, setResumeSuccess] = useState("");
+
+  const resumeInputRef = useRef(null);
 
   // LOAD PROFILE DATA
   useEffect(() => {
@@ -267,6 +304,121 @@ function Profile() {
       active = false;
     };
   }, []);
+
+  // LOAD USER RESUMES
+  useEffect(() => {
+    let active = true;
+
+    async function loadResumes() {
+      try {
+        setResumeLoading(true);
+        setResumeError("");
+
+        const response = await api.get("/api/resumes");
+        const data = getResumeList(response);
+
+        if (active) {
+          setResumes(data);
+        }
+      } catch (error) {
+        if (active) {
+          setResumeError(
+            error.message || "Unable to load your resumes."
+          );
+        }
+      } finally {
+        if (active) {
+          setResumeLoading(false);
+        }
+      }
+    }
+
+    loadResumes();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // UPLOAD RESUME
+  async function handleResumeUpload(event) {
+    const file = event.target.files?.[0];
+
+    if (!file) return;
+
+    setResumeError("");
+    setResumeSuccess("");
+
+    if (
+      file.type !== "application/pdf" &&
+      !file.name.toLowerCase().endsWith(".pdf")
+    ) {
+      setResumeError("Please select a PDF file.");
+      event.target.value = "";
+      return;
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+      setResumeError("PDF size must be less than 10 MB.");
+      event.target.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("resume", file);
+
+    try {
+      setResumeUploading(true);
+
+      // Upload PDF
+      const uploadResponse = await api.post(
+        "/api/resumes/upload",
+        formData
+      );
+
+      // Immediately display the uploaded resume
+      const uploadedResume = normalizeUploadedResume(uploadResponse);
+
+      if (uploadedResume) {
+        setResumes((previous) => [
+          uploadedResume,
+          ...previous.filter(
+            (resume) => resume.id !== uploadedResume.id
+          ),
+        ]);
+      }
+
+      setResumeSuccess("Resume uploaded successfully.");
+
+      // Fetch updated resume history
+      try {
+        const response = await api.get("/api/resumes");
+        const data = getResumeList(response);
+
+        if (data.length > 0) {
+          setResumes(data);
+        } else if (uploadedResume) {
+          setResumes([uploadedResume]);
+        }
+      } catch (refreshError) {
+        // Keep the uploaded resume visible if refresh fails
+        if (uploadedResume) {
+          setResumeError(
+            "Resume uploaded successfully, but the resume list could not be refreshed."
+          );
+        } else {
+          throw refreshError;
+        }
+      }
+    } catch (error) {
+      setResumeError(
+        error.message || "Unable to upload your resume."
+      );
+    } finally {
+      setResumeUploading(false);
+      event.target.value = "";
+    }
+  }
 
   // UPDATE ACCOUNT FIELDS
   function updateAccount(field, value) {
@@ -406,7 +558,6 @@ function Profile() {
     let accountSaved = false;
 
     try {
-      // SAVE ACCOUNT INFORMATION FIRST
       await api.patch("/api/users", accountPayload);
 
       accountSaved = true;
@@ -414,7 +565,6 @@ function Profile() {
       setAccountExists(true);
       setInitialAccount({ ...account });
 
-      // SAVE ACADEMIC INFORMATION
       if (profileExists) {
         await api.patch("/api/profile", academicPayload);
       } else if (academicHasData) {
@@ -469,6 +619,10 @@ function Profile() {
   }
 
   const displayedName = account.name || "Your Name";
+
+  // LATEST AND PREVIOUS RESUMES
+  const latestResume = resumes[0];
+  const previousResumes = resumes.slice(1);
 
   return (
     <div className="min-h-screen bg-[#f7f8ff] p-4 sm:p-5 lg:p-6">
@@ -858,38 +1012,219 @@ function Profile() {
           {/* ACTIVE MASTER RESUME */}
           <Section
             title="Active Master Resume"
-            subtitle="Your resume information and analysis status"
+            subtitle="Your latest uploaded resume"
             icon={FileText}
           >
-            <div className="flex items-center gap-3 rounded-lg border border-gray-100 bg-gray-50 p-4">
-              <div className="rounded-lg bg-indigo-100 p-3 text-indigo-600">
-                <FileText size={22} />
+            {/* RESUME MESSAGES */}
+            {resumeError && (
+              <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                {resumeError}
               </div>
+            )}
 
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-gray-800">
-                  Resume not available
+            {resumeSuccess && (
+              <div className="mb-3 rounded-lg border border-green-200 bg-green-50 p-3 text-xs text-green-700">
+                {resumeSuccess}
+              </div>
+            )}
+
+            {/* HIDDEN FILE INPUT */}
+            <input
+              ref={resumeInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              className="hidden"
+              onChange={handleResumeUpload}
+            />
+
+            {/* LOADING */}
+            {resumeLoading ? (
+              <div className="flex items-center justify-center gap-2 rounded-lg bg-gray-50 p-6 text-sm text-gray-500">
+                <LoaderCircle
+                  size={18}
+                  className="animate-spin"
+                />
+                Loading resumes...
+              </div>
+            ) : latestResume ? (
+              /* LATEST RESUME */
+              <div className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-4">
+                <div className="flex items-start gap-3">
+                  <div className="rounded-lg bg-indigo-100 p-3 text-indigo-600">
+                    <FileText size={24} />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <p className="break-words text-sm font-semibold text-gray-800">
+                      {latestResume.original_name ||
+                        `Resume Version ${latestResume.version || 1}`}
+                    </p>
+
+                    <p className="mt-1 text-xs text-gray-500">
+                      Version: {latestResume.version || "N/A"}
+                    </p>
+
+                    <p className="mt-1 text-xs text-gray-500">
+                      Uploaded:{" "}
+                      {latestResume.created_at
+                        ? new Date(
+                            latestResume.created_at
+                          ).toLocaleDateString()
+                        : "Date unavailable"}
+                    </p>
+
+                    <p className="mt-1 text-xs text-gray-500">
+                      ATS Score:{" "}
+                      {latestResume.ats_score ?? "Not analyzed"}
+                    </p>
+                  </div>
+
+                  <span className="shrink-0 rounded-full bg-green-100 px-2 py-1 text-[10px] font-semibold text-green-700">
+                    Active
+                  </span>
+                </div>
+
+                {/* VIEW AND DOWNLOAD */}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {latestResume.file_url && (
+                    <>
+                      <a
+                        href={latestResume.file_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-700"
+                      >
+                        <ExternalLink size={14} />
+                        View PDF
+                      </a>
+
+                      <a
+                        href={latestResume.file_url}
+                        download
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                      >
+                        <Download size={14} />
+                        Download
+                      </a>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : (
+              /* NO RESUME */
+              <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50 p-6 text-center">
+                <FileText
+                  size={28}
+                  className="mx-auto text-gray-400"
+                />
+
+                <p className="mt-2 text-sm font-semibold text-gray-700">
+                  No resume uploaded yet
                 </p>
 
                 <p className="mt-1 text-xs text-gray-500">
-                  No resume information found.
+                  Upload your PDF resume to get started.
                 </p>
               </div>
+            )}
 
-              <span className="rounded-full bg-gray-200 px-3 py-1 text-[10px] font-medium text-gray-500">
-                Unavailable
-              </span>
-            </div>
-
+            {/* UPLOAD BUTTON */}
             <button
               type="button"
-              disabled
-              title="Resume upload API is not available yet"
-              className="mt-4 flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white py-3 text-sm font-medium text-gray-400"
+              onClick={() => resumeInputRef.current?.click()}
+              disabled={resumeUploading}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <FileText size={16} />
-              Upload Resume
+              {resumeUploading ? (
+                <>
+                  <LoaderCircle
+                    size={17}
+                    className="animate-spin"
+                  />
+                  Uploading...
+                </>
+              ) : (
+                <>
+                  <Upload size={17} />
+                  Upload New Resume
+                </>
+              )}
             </button>
+
+            <p className="mt-2 text-center text-[10px] text-gray-400">
+              PDF format only · Maximum file size 10 MB
+            </p>
+
+            {/* PREVIOUS RESUMES */}
+            {previousResumes.length > 0 && (
+              <details className="mt-5 border-t border-gray-100 pt-4">
+                <summary className="cursor-pointer text-sm font-semibold text-gray-700 hover:text-indigo-600">
+                  Previous Resumes ({previousResumes.length})
+                </summary>
+
+                <div className="mt-3 space-y-3">
+                  {previousResumes.map((resume) => (
+                    <div
+                      key={resume.id}
+                      className="flex items-center gap-3 rounded-lg border border-gray-100 bg-gray-50 p-3"
+                    >
+                      <FileText
+                        size={20}
+                        className="shrink-0 text-gray-500"
+                      />
+
+                      <div className="min-w-0 flex-1">
+                        <p className="break-words text-xs font-semibold text-gray-700">
+                          {resume.original_name ||
+                            `Resume Version ${resume.version || ""}`}
+                        </p>
+
+                        <p className="mt-1 text-[10px] text-gray-500">
+                          Version: {resume.version || "N/A"}
+                          {" · "}
+                          {resume.created_at
+                            ? new Date(
+                                resume.created_at
+                              ).toLocaleDateString()
+                            : "Date unavailable"}
+                        </p>
+
+                        <p className="mt-1 text-[10px] text-gray-500">
+                          ATS Score: {resume.ats_score ?? "Not analyzed"}
+                        </p>
+                      </div>
+
+                      {resume.file_url && (
+                        <div className="flex items-center gap-1">
+                          <a
+                            href={resume.file_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="View previous resume"
+                            className="rounded-lg p-2 text-indigo-600 hover:bg-indigo-100"
+                          >
+                            <ExternalLink size={16} />
+                          </a>
+
+                          <a
+                            href={resume.file_url}
+                            download
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Download previous resume"
+                            className="rounded-lg p-2 text-gray-600 hover:bg-gray-200"
+                          >
+                            <Download size={16} />
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
           </Section>
 
           {/* SECURITY & PREFERENCES */}

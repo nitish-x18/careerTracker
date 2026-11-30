@@ -1,12 +1,14 @@
+
 const API_BASE_URL = "http://localhost:8000";
 
 async function request(endpoint, options = {}) {
   const token = localStorage.getItem("authToken");
+  const isFormData = options.body instanceof FormData;
 
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     ...options,
     headers: {
-      "Content-Type": "application/json",
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
       ...(token && {
         Authorization: `Bearer ${token}`,
       }),
@@ -33,21 +35,21 @@ export const api = {
   post: (endpoint, body, options = {}) =>
     request(endpoint, {
       method: "POST",
-      body: JSON.stringify(body),
+      body: body instanceof FormData ? body : JSON.stringify(body),
       ...options,
     }),
 
   put: (endpoint, body, options = {}) =>
     request(endpoint, {
       method: "PUT",
-      body: JSON.stringify(body),
+      body: body instanceof FormData ? body : JSON.stringify(body),
       ...options,
     }),
 
   patch: (endpoint, body, options = {}) =>
     request(endpoint, {
       method: "PATCH",
-      body: JSON.stringify(body),
+      body: body instanceof FormData ? body : JSON.stringify(body),
       ...options,
     }),
 
@@ -57,3 +59,4 @@ export const api = {
       ...options,
     }),
 };
+
